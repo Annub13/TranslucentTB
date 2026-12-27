@@ -1,0 +1,75 @@
+# TranslucentTB — build pessoal na nuvem (GitHub Actions)
+# Adaptado do CI oficial (.azp/ci.yml + .azp/templates/build.yml), que roda em
+# Azure Pipelines com feeds NuGet privados e assinatura. Aqui: sem assinatura,
+# restore pelo nuget.org, saída PORTÁTIL (zip), x64/Release, branch develop
+# (é onde o pt-BR já está mergeado).
+#
+# Como usar: no seu fork, salve este arquivo como
+#   .github/workflows/build-ptbr.yml
+# NA BRANCH PADRÃO do fork (release) — workflow_dispatch só aparece se o
+# arquivo estiver na branch padrão. O checkout abaixo pega o código da
+# develop, que é onde o pt-BR está. Depois rode em
+# Actions > "Build TranslucentTB pt-BR (portátil)" > Run workflow.
+# O zip pronto aparece em Artifacts no fim da execução.
+
+name: Build TranslucentTB pt-BR (portátil)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # windows-2025 migrou para Visual Studio 2026 em junho/2026, que é o
+    # toolchain que o projeto pede (.vsconfig / TranslucentTB.slnx).
+    runs-on: windows-2025
+
+    steps:
+      - name: Checkout (branch develop, com pt-BR)
+        uses: actions/checkout@v4
+        with:
+          ref: develop
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Atualizar versão e manifesto (Dev, sem assinatura)
+        shell: pwsh
+        run: |
+          ./.azp/scripts/update-version.ps1 -RepoName "${{ github.repository }}"
+          ./.azp/scripts/update-manifest.ps1 -BuildType "Dev"
+
+      - name: Integrar vcpkg
+        shell: cmd
+        run: C:\vcpkg\vcpkg.exe integrate install
+
+      - name: Instalar NuGet
+        uses: NuGet/setup-nuget@v2
+        with:
+          nuget-version: '7.0.1'
+
+      - name: Restaurar pacotes NuGet (nuget.org)
+        shell: cmd
+        run: nuget restore TranslucentTB.slnx
+
+      - name: Configurar MSBuild
+        uses: microsoft/setup-msbuild@v2
+        with:
+          msbuild-architecture: x64
+
+      - name: Compilar x64 / Release
+        shell: cmd
+        run: msbuild TranslucentTB.slnx /p:Configuration=Release /p:Platform=x64 /p:BuildType=Dev /m
+
+      - name: Gerar zip portátil
+        shell: pwsh
+        run: |
+          ./.azp/scripts/create-portable.ps1 -Platform x64 -Configuration Release -WorkDir "$env:RUNNER_TEMP" -OutputDir "$env:GITHUB_WORKSPACE\out" -Compress -NoConfig
+
+      - name: Publicar artefato
+        uses: actions/upload-artifact@v4
+        with:
+          name: TranslucentTB-portable-x64-ptBR
+          path: out/*.zip
+          if-no-files-found: error
